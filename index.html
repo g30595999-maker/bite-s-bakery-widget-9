@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="transparent">
+  <meta name="description" content="A little virtual cat to look after in Luuk Herssen's home.">
+  <title>Luuk Herssen's cat</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="game" id="game">
+    <header class="intro">
+      <div class="intro-copy">
+        <h1>Luuk Herssen's cat</h1>
+      </div>
+    </header>
+
+    <p class="story"><span class="story-heart" aria-hidden="true">✦</span><span><strong>The doctor who always smells like baked treats and his partner took me in.</strong> While you're here, you're my honorary cat-sitter. Keep me company, check my little things, and make yourself at home.</span></p>
+
+    <section class="room" aria-label="A little cat room. The bed, food bowl and yarn ball are interactive.">
+      <div class="wall-texture" aria-hidden="true"></div>
+      <div class="window" aria-hidden="true">
+        <div class="window-pane"><span class="window-moon"></span><i class="window-star star-a">✦</i><i class="window-star star-b">·</i></div>
+      </div>
+      <span class="room-sign" aria-hidden="true">A LITTLE HOME</span>
+      <div class="floor" aria-hidden="true"></div>
+      <div class="rug" aria-hidden="true"><span>✿</span></div>
+
+      <button class="prop prop-bed" id="bedProp" type="button" aria-label="Let the cat rest in the bed" title="Let the cat rest">
+        <img src="assets/room/bed.png" alt="" draggable="false">
+        <span class="prop-label">little bed</span>
+      </button>
+
+      <button class="prop prop-bowl" id="bowlProp" type="button" aria-label="Feed the cat from the food bowl" title="Feed the cat">
+        <img id="foodBowlImage" src="assets/room/food-bowl.png" alt="" draggable="false">
+        <span class="bowl-count" id="foodCount" aria-hidden="true">4</span>
+        <span class="prop-label" id="bowlLabel">snack time</span>
+      </button>
+
+      <button class="prop prop-yarn" id="yarnProp" type="button" aria-label="Play with the yarn ball" title="Play with the yarn">
+        <span class="yarn-art">
+          <img src="assets/room/yarn-ball.png" alt="" draggable="false">
+          <svg class="yarn-lines" viewBox="0 0 28 28" aria-hidden="true">
+            <path d="M5 9c4-5 13-5 17 0 3 4 1 10-4 12-5 2-11-1-11-6 0-4 5-7 9-4 3 2 3 6 0 8M7 7c-2 5 1 11 7 13M17 5c-3 3-3 9 2 13M4 15c4-1 8-1 12 2" />
+            <path class="loose-thread" d="M18 20c4 2 5 4 8 4" />
+          </svg>
+        </span>
+        <span class="prop-label">play with me</span>
+      </button>
+
+      <div class="cat-shadow" aria-hidden="true"></div>
+      <button class="mochi-hitbox" id="petMochi" type="button" aria-label="Pet the cat">
+        <img id="mochiSprite" class="mochi-sprite" src="assets/cat/idle/frame-00.png" alt="A small cream-and-pink pixel cat sitting and swishing its tail" draggable="false">
+      </button>
+      <div class="reaction-layer" id="reactionLayer" aria-hidden="true"></div>
+      <div class="speech" id="speech" aria-live="polite">mrrp! you're here ♡</div>
+      <div class="room-footer" aria-hidden="true"><span id="clock">12:00</span></div>
+    </section>
+
+    <section class="status" aria-label="The cat's care meters">
+      <div class="section-heading"><span>HOW I'M DOING</span><small id="mood">feeling cozy</small></div>
+      <div class="meters">
+        <div class="meter" data-meter="hunger">
+          <div class="meter-top"><span>Hunger</span><b id="hungerValue">78%</b></div>
+          <div class="meter-track"><span class="meter-fill fill-hunger" id="hungerBar"></span></div>
+        </div>
+        <div class="meter" data-meter="happiness">
+          <div class="meter-top"><span>Happiness</span><b id="happyValue">86%</b></div>
+          <div class="meter-track"><span class="meter-fill fill-happy" id="happyBar"></span></div>
+        </div>
+        <div class="meter" data-meter="cleanliness">
+          <div class="meter-top"><span>Freshness</span><b id="cleanValue">92%</b></div>
+          <div class="meter-track"><span class="meter-fill fill-clean" id="cleanBar"></span></div>
+        </div>
+        <div class="meter" data-meter="energy">
+          <div class="meter-top"><span>Energy</span><b id="energyValue">74%</b></div>
+          <div class="meter-track"><span class="meter-fill fill-energy" id="energyBar"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="care" aria-label="Care actions">
+      <div class="care-heading">
+        <span>WHAT SHALL WE DO?</span>
+        <div class="care-tools"><small>pick a little activity ♡</small><button class="sound-toggle" id="soundToggle" type="button" aria-label="Mute sound effects" aria-pressed="true" title="Mute sound effects">♪</button></div>
+      </div>
+      <div class="actions">
+        <button class="action action-feed" id="feedActionButton" data-action="feed" type="button">
+          <span class="paw-icon"><img src="assets/ui/paw-feed.png" alt="" draggable="false"></span>
+          <span class="action-words"><strong id="feedActionTitle">FEED</strong><small id="feedActionSubtitle">a tasty snack</small></span>
+        </button>
+        <button class="action action-play" data-action="play" type="button">
+          <span class="paw-icon"><img src="assets/ui/paw-play.png" alt="" draggable="false"></span>
+          <span class="action-words"><strong>PLAY</strong><small>chase the yarn</small></span>
+        </button>
+        <button class="action action-groom" data-action="groom" type="button">
+          <span class="paw-icon"><img src="assets/ui/paw-groom.png" alt="" draggable="false"></span>
+          <span class="action-words"><strong>GROOM</strong><small>a gentle brush</small></span>
+        </button>
+        <button class="action action-rest" data-action="rest" type="button">
+          <span class="paw-icon"><img src="assets/ui/paw-rest.png" alt="" draggable="false"></span>
+          <span class="action-words"><strong>REST</strong><small>get some sleep</small></span>
+        </button>
+      </div>
+    </section>
+
+
+
+    <section class="diary" aria-label="A little daily diary note">
+      <div class="diary-heading"><span>A LITTLE DIARY</span><small id="diaryDate">today</small></div>
+      <p class="diary-entry" id="diaryEntry" aria-live="polite">A tiny note from home…</p>
+    </section>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
