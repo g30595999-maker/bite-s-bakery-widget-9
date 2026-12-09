@@ -1,13 +1,21 @@
 (() => {
   'use strict';
 
-  const SAVE_KEY = 'mochi-little-room-save-v3'; // keep the existing key so current care progress is preserved
-  const LEGACY_KEYS = ['calico-companion-save-v2', 'calico-companion-save-v1'];
-  const NOW = () => Date.now();
+  // V7: shared care state lives in Supabase. Only the sound preference remains local.
+  const SOUND_KEY = 'mochi-little-room-sound-v7';
+  const FEED_CAPACITY = 4;
   const DEFAULTS = {
     hunger: 78, happiness: 86, cleanliness: 92, energy: 74,
-    food: 4, soundEnabled: true, lastTick: NOW(), playCount: 0, careCount: 0, diaryDate: '', diaryText: '', diaryKind: 'daily', diaryMilestones: [], pendingDiaryEvents: [], visitDates: [], lastAction: 'welcome'
+    food: 4, soundEnabled: true, playCount: 0, careCount: 0, lastAction: 'welcome'
   };
+  const SUPABASE_URL = 'https://wxtqzrmmcdalbddqlysj.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable__NSFX-VOvXc8HuSHmss4Fg_E767hU_T';
+  const supabaseClient = window.supabase?.createClient
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
+    : null;
+  let sharedDiary = [];
+  let isSyncing = false;
+  let syncChannel = null;
 
   const $ = (id) => document.getElementById(id);
   const sprite = $('mochiSprite');
@@ -17,7 +25,6 @@
   const bowlImage = $('foodBowlImage');
   const foodCount = $('foodCount');
   const bowlProp = $('bowlProp');
-  const FEED_CAPACITY = 4;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Let a host page/Notion embed force a theme with ?theme=light or ?theme=dark.
@@ -50,59 +57,99 @@
 
   function clamp(value) { return Math.max(0, Math.min(100, Math.round(value))); }
 
-  function safeRead(key) {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) { return null; }
-  }
-
   function loadState() {
-    const current = safeRead(SAVE_KEY);
-    if (current && typeof current === 'object') {
-      return {
-        ...DEFAULTS,
-        ...current,
-        food: Number.isFinite(Number(current.food)) ? Math.max(0, Math.min(FEED_CAPACITY, Math.round(Number(current.food)))) : DEFAULTS.food,
-        soundEnabled: current.soundEnabled !== false
-      };
-    }
-    for (const key of LEGACY_KEYS) {
-      const legacy = safeRead(key);
-      if (legacy && typeof legacy === 'object') {
-        const migrated = {
-          ...DEFAULTS,
-          hunger: clamp(legacy.hunger ?? DEFAULTS.hunger),
-          happiness: clamp(legacy.happiness ?? DEFAULTS.happiness),
-          cleanliness: clamp(legacy.cleanliness ?? DEFAULTS.cleanliness),
-          energy: clamp(legacy.energy ?? DEFAULTS.energy),
-          food: DEFAULTS.food,
-          soundEnabled: true,
-          lastTick: Number(legacy.lastTick) || NOW(),
-          playCount: Number(legacy.playCount) || 0
-        };
-        try { localStorage.setItem(SAVE_KEY, JSON.stringify(migrated)); } catch (_) {}
-        return migrated;
-      }
-    }
-    return { ...DEFAULTS };
+    let soundEnabled = true;
+    try { soundEnabled = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (_) {}
+    return { ...DEFAULTS, soundEnabled };
   }
 
   function saveState() {
-    state.lastTick = NOW();
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (_) { /* Storage may be blocked in some embed contexts. */ }
+    try { localStorage.setItem(SOUND_KEY, state.soundEnabled ? 'on' : 'off'); } catch (_) {}
   }
 
-  function decayWhileAway() {
-    const now = NOW();
-    const elapsedHours = Math.min(36, Math.max(0, (now - (Number(state.lastTick) || now)) / 3600000));
-    if (elapsedHours <= 0) return;
-    state.hunger = clamp(state.hunger - elapsedHours * 2.0);
-    state.happiness = clamp(state.happiness - elapsedHours * 0.8);
-    state.cleanliness = clamp(state.cleanliness - elapsedHours * 0.7);
-    state.energy = clamp(state.energy - elapsedHours * 1.0);
-    state.lastTick = now;
-    saveState();
+  function applySharedState(cat) {
+    if (!cat) return;
+    state.hunger = Number(cat.hunger ?? DEFAULTS.hunger);
+    state.happiness = Number(cat.happiness ?? DEFAULTS.happiness);
+    state.cleanliness = Number(cat.cleanliness ?? DEFAULTS.cleanliness);
+    state.energy = Number(cat.energy ?? DEFAULTS.energy);
+    state.food = Math.max(0, Math.min(FEED_CAPACITY, Number(cat.food ?? DEFAULTS.food)));
+    state.playCount = Number(cat.play_count ?? 0);
+    state.careCount = Number(cat.care_count ?? 0);
+  }
+
+  function renderDiary(entries = sharedDiary) {
+    const list = $('diaryFeed');
+    if (!list) return;
+    list.replaceChildren();
+    if (!entries.length) {
+      const empty = document.createElement('p');
+      empty.className = 'diary-entry';
+      empty.textContent = 'A tiny note from home…';
+      list.appendChild(empty);
+      $('diaryDate').textContent = 'today';
+      return;
+    }
+    entries.slice(0, 8).forEach(entry => {
+      const item = document.createElement('article');
+      item.className = `diary-note diary-note-${entry.entry_kind || 'activity'}`;
+      const date = document.createElement('time');
+      date.className = 'diary-note-date';
+      const parsed = new Date(entry.created_at);
+      date.textContent = Number.isNaN(parsed.getTime()) ? 'recently' : parsed.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      const body = document.createElement('p');
+      body.className = 'diary-entry';
+      body.textContent = entry.entry_text || '';
+      item.append(date, body);
+      list.appendChild(item);
+    });
+    const latest = new Date(entries[0].created_at);
+    $('diaryDate').textContent = Number.isNaN(latest.getTime()) ? 'shared journal' : latest.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  async function refreshSharedState(showError = false) {
+    if (!supabaseClient || isSyncing) return;
+    isSyncing = true;
+    try {
+      const { data, error } = await supabaseClient.rpc('get_shared_cat_state');
+      if (error) throw error;
+      applySharedState(data?.cat);
+      sharedDiary = Array.isArray(data?.diary) ? data.diary : [];
+      renderDiary();
+      render();
+    } catch (error) {
+      console.error('Shared cat sync failed:', error);
+      if (showError) toast('I could not reach our little home. Please try again in a moment.');
+    } finally {
+      isSyncing = false;
+    }
+  }
+
+  function connectSharedUpdates() {
+    if (!supabaseClient) {
+      toast('The shared home could not connect. Please check the connection settings.');
+      return;
+    }
+    syncChannel = supabaseClient.channel('shared-cat-live-v7')
+      // Diary inserts are the event signal for the main care actions. We do not
+      // subscribe to shared_cat updates because the read RPC also advances last_tick.
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'cat_diary' }, () => refreshSharedState())
+      .subscribe();
+    // Short fallback also synchronizes quiet actions (pet/refill) without diary spam.
+    setInterval(() => refreshSharedState(), 10000);
+  }
+
+  async function sendSharedAction(action) {
+    if (!supabaseClient) throw new Error('The shared home is not connected.');
+    const { data, error } = await supabaseClient.rpc('perform_shared_cat_action', { p_action: action });
+    if (error) throw error;
+    applySharedState(data?.cat);
+    if (data?.diary_entry) {
+      sharedDiary = [data.diary_entry, ...sharedDiary].slice(0, 12);
+      renderDiary();
+    }
+    render();
+    return data;
   }
 
   function moodKey() {
@@ -139,123 +186,6 @@
     lastMoodLine = line;
     lastMoodKey = key;
     say(line, 0);
-  }
-
-  // Everyday diary notes stay within the story: Rover is temporarily away,
-  // and the cat is keeping Luuk company until Rover comes home.
-  const diaryEntries = [
-    'Luuk left his coat over the chair again. I have appointed myself its guardian until he gets back.',
-    'Rover is away for a little while, but Luuk still tells me when the house will feel busy again.',
-    'I kept one ear turned toward the door today. Just in case Rover comes home a little earlier.',
-    'The doctor came home smelling faintly of warm baked treats. I conducted a very careful sleeve inspection.',
-    'A patch of sunshine found the rug. I supervised it from a very important position.',
-    'The yarn moved about three inches today. A very productive afternoon, if I do say so myself.',
-    'Luuk read beside me for a while. I listened closely, even when the story was not about cats.',
-    'Rover’s place is still here. I like knowing it will be used again when they come home.',
-    'I heard Luuk humming while he tidied up. I think the house sounds nicer with a little music.',
-    'I practiced my most welcoming face in case someone familiar walks through the door.',
-    'The bed was especially soft today. I left a little warm spot for when Rover returns.',
-    'Luuk checked on me between things. He always remembers the important things.',
-    'I watched the doorway for a while, then decided a nap was a very sensible use of my time.',
-    'The house was quiet, but not lonely. Luuk was nearby, and I had my little routines.',
-    'I tucked the yarn beside my paws so it would be ready for the next visitor.',
-    'I think I am getting quite good at keeping Luuk company until Rover is back.'
-  ];
-
-  const diaryMilestoneEntries = {
-    firstVisit: 'A new visitor found my little corner today. Luuk says it is nice to have company while Rover is away.',
-    firstFeed: 'My first snack from you! I think we are going to get along very well.',
-    firstPlay: 'You rolled the yarn just for me. I almost forgot to look dignified.',
-    firstGroom: 'You helped me get all tidy. Luuk says I look very presentable.',
-    firstRest: 'I tried the little bed after you tucked me in. I saved the warmest spot for when Rover comes home.',
-    firstPet: 'You gave me a gentle little pat. I think I shall remember you.',
-    returnVisit: 'You came back! I am getting used to having a kind visitor while Rover is away.'
-  };
-
-  function localDateKey(date = new Date()) {
-    return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
-  }
-
-  function seasonalDiaryEntry(date) {
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
-    if (month === 1 && day === 1) return 'A brand-new year. Luuk says there will be more little adventures when Rover comes home.';
-    if (month === 2 && day === 14) return 'There is a little extra love in the air today. I am keeping some safe for Rover’s return.';
-    if (month === 10 && day === 31) return 'Something rustled outside the window. I was brave about it for at least three whole seconds.';
-    if (month === 12 && (day === 24 || day === 25)) return 'The house feels extra cosy today. I hope Rover gets to share a peaceful holiday with us soon.';
-    if (month === 12 && day === 31) return 'One more quiet evening before the year turns. I hope the next one brings familiar footsteps home.';
-    if (date.getDay() === 0 || date.getDay() === 6) return 'It feels like a slower kind of day. Luuk is home a little more, and I am making the most of it.';
-    // Gentle month/season notes are calendar-based, not claims about the visitor’s local weather.
-    if ([3, 4, 5].includes(month)) return 'The days are changing a little. I found a new favourite patch of light on the floor.';
-    if ([6, 7, 8].includes(month)) return 'A slow afternoon suits me just fine. Luuk says there is no rush; Rover will be home when the time is right.';
-    if ([9, 10, 11].includes(month)) return 'The year is getting cosier. I have been keeping the softest corner ready for Rover.';
-    return '';
-  }
-
-  function saveDiaryNote(text, kind) {
-    state.diaryDate = localDateKey();
-    state.diaryText = text;
-    state.diaryKind = kind;
-    $('diaryEntry').textContent = text;
-    const date = new Date();
-    $('diaryDate').textContent = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-    $('diaryDate').title = kind === 'memory' ? 'A little memory from your time together' : kind === 'seasonal' ? 'A little seasonal note' : 'Today’s diary note';
-    saveState();
-  }
-
-  function queueDiaryMilestone(key) {
-    state.diaryMilestones = Array.isArray(state.diaryMilestones) ? state.diaryMilestones : [];
-    state.pendingDiaryEvents = Array.isArray(state.pendingDiaryEvents) ? state.pendingDiaryEvents : [];
-    if (state.diaryMilestones.includes(key) || !diaryMilestoneEntries[key]) return;
-    state.diaryMilestones.push(key);
-    const event = { key, text: diaryMilestoneEntries[key] };
-    // If today’s note is still a regular daily/seasonal note, let the new memory appear now.
-    if (state.diaryDate === localDateKey() && state.diaryKind !== 'memory') {
-      saveDiaryNote(event.text, 'memory');
-    } else {
-      state.pendingDiaryEvents.push(event);
-      saveState();
-    }
-  }
-
-  function updateDiary() {
-    const today = localDateKey();
-    state.diaryMilestones = Array.isArray(state.diaryMilestones) ? state.diaryMilestones : [];
-    state.pendingDiaryEvents = Array.isArray(state.pendingDiaryEvents) ? state.pendingDiaryEvents : [];
-    state.visitDates = Array.isArray(state.visitDates) ? state.visitDates : [];
-
-    // Existing v5 saves already had a diary date. Treat that as a prior visit
-    // rather than showing a misleading “new visitor” memory after upgrading.
-    if (!state.visitDates.length && state.diaryDate && state.diaryText) {
-      state.visitDates.push(state.diaryDate);
-      if (!state.diaryMilestones.includes('firstVisit')) state.diaryMilestones.push('firstVisit');
-    }
-
-    if (!state.visitDates.includes(today)) {
-      state.visitDates.push(today);
-      // Keep a compact visit history; only the most recent year is useful for this widget.
-      state.visitDates = state.visitDates.slice(-366);
-      if (!state.diaryMilestones.includes('firstVisit')) queueDiaryMilestone('firstVisit');
-      else if (state.visitDates.length === 2) queueDiaryMilestone('returnVisit');
-    }
-
-    if (state.diaryDate !== today || !state.diaryText) {
-      if (state.pendingDiaryEvents.length) {
-        const event = state.pendingDiaryEvents.shift();
-        saveDiaryNote(event.text, 'memory');
-      } else {
-        const date = new Date();
-        const seasonal = seasonalDiaryEntry(date);
-        const seed = Number(today.replaceAll('-', ''));
-        saveDiaryNote(seasonal || diaryEntries[seed % diaryEntries.length], seasonal ? 'seasonal' : 'daily');
-      }
-    } else {
-      const date = new Date();
-      $('diaryDate').textContent = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-      $('diaryDate').title = state.diaryKind === 'memory' ? 'A little memory from your time together' : state.diaryKind === 'seasonal' ? 'A little seasonal note' : 'Today’s diary note';
-      $('diaryEntry').textContent = state.diaryText;
-    }
-    saveState();
   }
 
   function render() {
@@ -437,108 +367,77 @@
     floatie('✧', 43, 43, 'treat-star');
   }
 
-  function refillFood() {
+  async function refillFood() {
     if (state.food >= FEED_CAPACITY) {
       say('my bowl is already full ♡');
       toast('The food bowl is all stocked up.');
       return;
     }
-    state.food = FEED_CAPACITY;
-    state.lastAction = 'refill';
-    saveState();
-    render();
-    playSfx('refill');
-    $('bowlProp').classList.add('prop-active');
-    setTimeout(() => $('bowlProp').classList.remove('prop-active'), 700);
-    say('oh! a fresh bowl. thank you ♡');
-    toast('Food bowl refilled — four little snacks ready.');
-    floatie('✦', 84, 54, 'sparkle');
-    floatie('♡', 88, 48, 'heart');
+    try {
+      await sendSharedAction('refill');
+      playSfx('refill');
+      $('bowlProp').classList.add('prop-active');
+      setTimeout(() => $('bowlProp').classList.remove('prop-active'), 700);
+      say('oh! a fresh bowl. thank you ♡');
+      toast('Food bowl refilled — four little snacks ready for everyone.');
+      floatie('✦', 84, 54, 'sparkle');
+      floatie('♡', 88, 48, 'heart');
+    } catch (error) {
+      toast(error.message || 'The bowl could not be refilled. Please try again.');
+    }
   }
 
-  function runAction(action) {
-    let message = '';
-    let line = '';
-
-    if (action === 'feed') {
-      if (state.food <= 0) {
-        refillFood();
-        return;
-      }
-      if (state.hunger >= 96) {
-        say('my tummy is already full ♡');
-        toast('The cat is full — save the snack for later.');
-        return;
-      }
-      state.food -= 1;
-      state.hunger = clamp(state.hunger + 23);
-      state.happiness = clamp(state.happiness + 4);
-      message = 'nom nom… thank you!';
-      line = 'A little snack for a happy tummy.';
-      animateCat('feed');
-    } else if (action === 'play') {
-      if (state.energy < 15) {
-        say('too sleepy for zoomies…');
-        toast('A little nap before playtime would help.');
-        return;
-      }
-      state.happiness = clamp(state.happiness + 18);
-      state.energy = clamp(state.energy - 11);
-      state.hunger = clamp(state.hunger - 5);
-      state.playCount += 1;
-      message = 'the yarn is mine!';
-      line = 'Playtime! A little joy, a little zoom.';
-      animateCat('play');
-      // A tiny costume surprise every third play: the supplied six-frame Dracula cat.
-      const playSequenceName = state.playCount % 3 === 0 ? 'dracula' : 'box';
-      playSequence(playSequenceName, 2, 'idle');
-      chaseYarn(playSequenceName, 2);
-    } else if (action === 'groom') {
-      state.cleanliness = clamp(state.cleanliness + 24);
-      state.happiness = clamp(state.happiness + 5);
-      message = 'all fluffy and fancy ♡';
-      line = 'A gentle brush and a few sparkles.';
-      animateCat('groom');
-    } else if (action === 'rest') {
-      state.energy = clamp(state.energy + 25);
-      state.happiness = clamp(state.happiness + 3);
-      message = 'mmm… cozy dreams';
-      line = 'A soft little rest in the pink bed.';
-      animateCat('rest');
-    } else if (action === 'pet') {
-      state.happiness = clamp(state.happiness + 7);
-      message = 'purrrr… that is nice';
-      line = 'The cat appreciates the gentle pets.';
-      animateCat('pet');
-    } else {
+  async function runAction(action) {
+    if (!['feed','play','groom','rest','pet'].includes(action)) return;
+    if (action === 'feed' && state.food <= 0) { await refillFood(); return; }
+    if (action === 'feed' && state.hunger >= 96) {
+      say('my tummy is already full ♡');
+      toast('The cat is full — save the snack for later.');
+      return;
+    }
+    if (action === 'play' && state.energy < 15) {
+      say('too sleepy for zoomies…');
+      toast('A little nap before playtime would help.');
       return;
     }
 
-    state.lastAction = action;
-    const milestoneKey = ({ feed: 'firstFeed', play: 'firstPlay', groom: 'firstGroom', rest: 'firstRest', pet: 'firstPet' })[action];
-    if (milestoneKey) queueDiaryMilestone(milestoneKey);
-    state.careCount = (Number(state.careCount) || 0) + 1;
-    saveState();
-    render();
-    say(message);
-    littleReaction(action);
-    toast(line);
-    playSfx(action);
-    if (state.careCount % 4 === 0) setTimeout(specialTreatMoment, 620);
-    if (action === 'rest') {
-      const bed = $('bedProp');
-      bed.classList.add('prop-active');
-      setTimeout(() => bed.classList.remove('prop-active'), 900);
-    }
-    if (action === 'feed') {
-      const bowl = $('bowlProp');
-      bowl.classList.add('prop-active');
-      setTimeout(() => bowl.classList.remove('prop-active'), 650);
-    }
-    if (action === 'play') {
-      const yarn = $('yarnProp');
-      yarn.classList.add('prop-active');
-      setTimeout(() => yarn.classList.remove('prop-active'), 650);
+    try {
+      const result = await sendSharedAction(action);
+      const messages = {
+        feed: ['nom nom… thank you!', 'A little snack for a happy tummy.'],
+        play: ['the yarn is mine!', 'Playtime! A little joy, a little zoom.'],
+        groom: ['all fluffy and fancy ♡', 'A gentle brush and a few sparkles.'],
+        rest: ['mmm… cozy dreams', 'A soft little rest in the pink bed.'],
+        pet: ['purrrr… that is nice', 'The cat appreciates the gentle pets.']
+      };
+      const [message, line] = messages[action];
+      if (action === 'feed' || action === 'play' || action === 'groom' || action === 'rest' || action === 'pet') animateCat(action);
+      if (action === 'play') {
+        const playSequenceName = state.playCount % 3 === 0 ? 'dracula' : 'box';
+        playSequence(playSequenceName, 2, 'idle');
+        chaseYarn(playSequenceName, 2);
+      }
+      say(message);
+      littleReaction(action);
+      toast(line);
+      playSfx(action);
+      if (state.careCount > 0 && state.careCount % 4 === 0) setTimeout(specialTreatMoment, 620);
+      if (action === 'rest') {
+        const bed = $('bedProp'); bed.classList.add('prop-active');
+        setTimeout(() => bed.classList.remove('prop-active'), 900);
+      }
+      if (action === 'feed') {
+        const bowl = $('bowlProp'); bowl.classList.add('prop-active');
+        setTimeout(() => bowl.classList.remove('prop-active'), 650);
+      }
+      if (action === 'play') {
+        const yarn = $('yarnProp'); yarn.classList.add('prop-active');
+        setTimeout(() => yarn.classList.remove('prop-active'), 650);
+      }
+    } catch (error) {
+      console.error('Shared cat action failed:', error);
+      toast(error.message || 'That action did not go through. Please try again.');
+      await refreshSharedState();
     }
   }
 
@@ -562,17 +461,17 @@
     $('clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
-  decayWhileAway();
-  updateDiary();
   render();
+  renderDiary([]);
   updateClock();
   playSequence('idle', Infinity, null);
-  speakForMood(true);
+  say('mrrp! connecting to our little home…', 0);
+  refreshSharedState(true).then(() => {
+    connectSharedUpdates();
+    speakForMood(true);
+  });
   setInterval(() => speakForMood(true), 42000);
   setInterval(() => {
-    decayWhileAway();
-    updateDiary();
-    render();
     updateClock();
     if (moodKey() !== lastMoodKey) speakForMood(true);
   }, 60000);

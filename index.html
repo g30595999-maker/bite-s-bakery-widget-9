@@ -110,11 +110,12 @@
 
     <section class="diary" aria-label="A little daily diary note">
       <div class="diary-heading"><span>A LITTLE DIARY</span><small id="diaryDate">today</small></div>
-      <p class="diary-entry" id="diaryEntry" aria-live="polite">A tiny note from home…</p>
+      <div class="diary-feed" id="diaryFeed" aria-live="polite"><p class="diary-entry">A tiny note from home…</p></div>
     </section>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </main>
-  <script src="app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

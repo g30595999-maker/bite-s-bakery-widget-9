@@ -275,3 +275,13 @@ h1 em { color: var(--accent-dark); font-style: normal; }
 @media (prefers-reduced-motion: reduce) {
   .prop-yarn.is-chasing .yarn-art { animation: none !important; }
 }
+
+/* V7 shared diary feed: compact entries, retaining the original diary panel style. */
+.diary-feed { display: grid; gap: 7px; margin-top: 6px; max-height: 190px; overflow-y: auto; }
+.diary-note { padding-top: 6px; border-top: 1px solid var(--line); }
+.diary-note:first-child { padding-top: 0; border-top: 0; }
+.diary-note-date { display: block; color: var(--muted); font: 400 8px Georgia, "Times New Roman", serif; letter-spacing: .04em; }
+.diary-note .diary-entry { margin-top: 3px; }
+.diary-note-activity .diary-entry::before { content: "♡"; }
+.diary-note-daily .diary-entry::before { content: "✦"; }
+.diary-note-milestone .diary-entry::before { content: "✧"; }
